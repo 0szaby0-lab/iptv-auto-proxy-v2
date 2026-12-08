@@ -4,26 +4,33 @@ import sys
 from cfsolve import Browser, CfSolveError, Profile, Widget
 
 
-async def resolve_token(target_url: str, sitekey: str = "", action: str = "") -> dict:
-    try:
-        browser = Browser.impersonate(Profile.CHROME_149_LINUX)
-        if sitekey:
-            widget = Widget(sitekey=sitekey, action=action or None)
-            token = await browser.solve_turnstile(
-                target_url,
-                page_source="blank",
-                widget=widget,
-            )
-            return {"ok": True, "token": token}
+async def try_profile(profile: Profile, target_url: str, sitekey: str, action: str) -> str:
+    browser = Browser.impersonate(profile)
+    if sitekey:
+        widget = Widget(sitekey=sitekey, action=action or None)
+        return await browser.solve_turnstile(
+            target_url,
+            page_source="blank",
+            widget=widget,
+        )
+    outcome = await browser.solve(target_url)
+    if outcome.is_token and outcome.token:
+        return outcome.token
+    raise RuntimeError("No token returned")
 
-        outcome = await browser.solve(target_url)
-        if outcome.is_token and outcome.token:
-            return {"ok": True, "token": outcome.token}
-        return {"ok": False, "error": "No token returned"}
-    except CfSolveError as err:
-        return {"ok": False, "error": f"{type(err).__name__}: {err}"}
-    except Exception as err:
-        return {"ok": False, "error": str(err)}
+
+async def resolve_token(target_url: str, sitekey: str = "", action: str = "") -> dict:
+    errors = []
+    for profile in (Profile.CHROME_149_LINUX, Profile.SAFARI_26_IOS):
+        try:
+            token = await try_profile(profile, target_url, sitekey, action)
+            if token:
+                return {"ok": True, "token": token, "profile": profile.value}
+        except CfSolveError as err:
+            errors.append(f"{profile.value}: {type(err).__name__}: {err}")
+        except Exception as err:
+            errors.append(f"{profile.value}: {err}")
+    return {"ok": False, "error": " | ".join(errors)}
 
 
 if __name__ == "__main__":

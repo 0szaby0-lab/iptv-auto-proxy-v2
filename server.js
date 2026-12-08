@@ -844,15 +844,18 @@ async function doRegistration() {
   console.error(`[-] all 8 registration attempts exhausted, keeping active trial`);
   const retryMinutes = 10;
   const retryTime = new Date(Date.now() + retryMinutes * 60000);
-  nextRegistrationTime = retryTime;
+  nextRegistrationTime = settings.autoRegister ? retryTime : null;
   console.log(`[*] TOVÁBBRA IS A JELENLEGI AKTÍV FIÓK MARAD ÉRVÉNYBEN:`);
   console.log(`[*]   username:            ${activeCreds.username}`);
   console.log(`[*]   password:            ${activeCreds.password}`);
   console.log(`[*]   servers:             ${(activeCreds.servers || []).join(', ')}`);
   console.log(`[*]   regisztrálva:        ${formatBucharestTime(new Date(activeCreds.registeredAt))} (romániai idő)`);
-  console.log(`[*]   újrapróbálás (retry): ${formatBucharestTime(retryTime)} (romániai idő, ${retryMinutes} perc múlva)`);
+  if (settings.autoRegister) {
+    console.log(`[*]   újrapróbálás (retry): ${formatBucharestTime(retryTime)} (romániai idő, ${retryMinutes} perc múlva)`);
+  } else {
+    console.log(`[*]   automatikus újrapróbálás: KIKAPCSOLVA`);
+  }
   console.log(`[${new Date().toISOString()}] registration cycle complete (KEPT CURRENT TRIAL)`);
-  setTimeout(() => { runRegistration(); }, retryMinutes * 60000);
   return false;
 }
 
@@ -861,6 +864,27 @@ async function doRegistration() {
 const PROXY_USER = process.env.PROXY_USER || 'szaby';
 const PROXY_PASS = process.env.PROXY_PASS || '2002';
 const CREDS_FILE = path.join(__dirname, 'active_creds.json');
+const SETTINGS_FILE = path.join(__dirname, 'settings.json');
+
+let settings = { autoRegister: false };
+try {
+  if (fs.existsSync(SETTINGS_FILE)) {
+    const savedSettings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    if (typeof savedSettings.autoRegister === 'boolean') {
+      settings.autoRegister = savedSettings.autoRegister;
+    }
+  }
+} catch (e) {
+  console.log(`[-] error reading settings.json: ${e.message}`);
+}
+
+function saveSettings() {
+  try {
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+  } catch (e) {
+    console.log(`[-] error saving settings.json: ${e.message}`);
+  }
+}
 
 let activeCreds = {
   username: null,
@@ -1206,6 +1230,7 @@ function getStatusData() {
       age_minutes: epgMeta ? +((Date.now() - epgMeta.fetchedAt) / 60000).toFixed(1) : null
     },
     next_cycle: {
+      auto_register_enabled: settings.autoRegister,
       interval_hours: REGISTER_INTERVAL_HOURS,
       active_account: activeCreds.username || 'nincs',
       active_registered_ro_time: activeCreds.registeredAt ? formatBucharestTime(new Date(activeCreds.registeredAt)) : null,
@@ -1217,27 +1242,335 @@ function getStatusData() {
   };
 }
 
+function renderControlPanelHtml() {
+  return `<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IPTV Auto Proxy — Vezérlőpult</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; padding: 16px; }
+    .wrap { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
+    h1 { font-size: 1.25rem; margin: 0 0 8px; }
+    h2 { font-size: 1.05rem; margin: 0 0 12px; color: #93c5fd; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 0.92rem; }
+    .k { color: #94a3b8; }
+    .v { word-break: break-all; font-family: ui-monospace, monospace; }
+    label.switch { position: relative; display: inline-block; width: 54px; height: 30px; flex-shrink: 0; }
+    label.switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; cursor: pointer; inset: 0; background: #475569; border-radius: 999px; transition: .2s; }
+    .slider:before { content: ""; position: absolute; height: 22px; width: 22px; left: 4px; bottom: 4px; background: #fff; border-radius: 50%; transition: .2s; }
+    input:checked + .slider { background: #22c55e; }
+    input:checked + .slider:before { transform: translateX(24px); }
+    .badge { padding: 3px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .on { background: #14532d; color: #86efac; }
+    .off { background: #7f1d1d; color: #fca5a5; }
+    input[type="text"], textarea { width: 100%; box-sizing: border-box; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px; font-size: 0.92rem; margin-bottom: 10px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 600px) { .grid2 { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr; } }
+    button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 10px 14px; font-size: 0.92rem; font-weight: 600; cursor: pointer; }
+    button.sec { background: #334155; }
+    button.warn { background: #d97706; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btns { display: flex; gap: 10px; flex-wrap: wrap; }
+    .msg { margin-top: 10px; font-size: 0.88rem; color: #cbd5e1; white-space: pre-wrap; }
+    pre { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 12px; font-size: 0.78rem; max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="row">
+        <h1>IPTV Auto Proxy — Vezérlőpult</h1>
+        <span id="autoBadge" class="badge off">Automatikus frissítés: KI</span>
+      </div>
+      <div class="kv" id="statusBox">Betöltés...</div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div>
+          <h2 style="margin-bottom:4px">Automatikus frissítés (22 órás ciklus)</h2>
+          <div style="font-size:0.86rem;color:#94a3b8">Alapból ki van kapcsolva. Kapcsold be, ha a Turnstile újra működik és kéred az automatikus megújítást.</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="autoToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="msg" id="toggleMsg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Manuális műveletek</h2>
+      <div class="btns">
+        <button id="btnTrigger">Manuális generálás indítása most</button>
+        <button id="btnUpdateSolver" class="warn">cfsolve-python frissítése (pip upgrade)</button>
+        <button id="btnRefresh" class="sec">Állapot &amp; logok frissítése</button>
+      </div>
+      <div class="msg" id="actionMsg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Manuális IPTV fiók megadása / cseréje</h2>
+      <input type="text" id="mPortal" placeholder="M3U / Portal URL (pl. http://cf.iptvload.link/get.php?username=...&password=...)" />
+      <div class="grid2">
+        <input type="text" id="mUser" placeholder="Felhasználónév (ha nincs Portal URL)" />
+        <input type="text" id="mPass" placeholder="Jelszó (ha nincs Portal URL)" />
+      </div>
+      <input type="text" id="mServer" placeholder="Szerver URL (opcionális, pl. http://cf.iptvload.link)" />
+      <button id="btnSaveManual">Manuális fiók mentése és aktiválása</button>
+      <div class="msg" id="manualMsg"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <h2 style="margin:0">Élő logok (/logs)</h2>
+        <a href="/status" style="color:#60a5fa;font-size:0.85rem">JSON státusz</a>
+      </div>
+      <pre id="logsBox">Betöltés...</pre>
+    </div>
+  </div>
+
+  <script>
+    function el(id) { return document.getElementById(id); }
+
+    async function loadStatus() {
+      try {
+        var r = await fetch('/api/settings');
+        var d = await r.json();
+        var s = d.status;
+        var on = !!d.autoRegister;
+        el('autoToggle').checked = on;
+        el('autoBadge').textContent = 'Automatikus frissítés: ' + (on ? 'BE' : 'KI');
+        el('autoBadge').className = 'badge ' + (on ? 'on' : 'off');
+        var t = s.active_trial || {};
+        var n = s.next_cycle || {};
+        el('statusBox').innerHTML =
+          '<div class="k">Aktív fiók:</div><div class="v">' + (t.username || 'nincs') + ' / ' + (t.password || '-') + '</div>' +
+          '<div class="k">Hátralévő idő:</div><div class="v">' + (t.remaining_hours !== null ? t.remaining_hours + ' óra' : '-') + '</div>' +
+          '<div class="k">Szerverek:</div><div class="v">' + ((t.servers || []).join(', ') || '-') + '</div>' +
+          '<div class="k">Regisztrálva:</div><div class="v">' + (n.active_registered_ro_time || '-') + '</div>' +
+          '<div class="k">Következő ciklus:</div><div class="v">' + (on ? (n.next_registration_ro_time || 'ütemezés alatt') : 'KIKAPCSOLVA') + '</div>' +
+          '<div class="k">Proxy M3U:</div><div class="v">' + s.proxy_auth.m3u + '</div>';
+      } catch (e) {
+        el('statusBox').textContent = 'Hiba a státusz lekérésekor: ' + e.message;
+      }
+    }
+
+    async function loadLogs() {
+      try {
+        var r = await fetch('/logs');
+        var txt = await r.text();
+        var box = el('logsBox');
+        box.textContent = txt || '(nincs még log)';
+        box.scrollTop = box.scrollHeight;
+      } catch (e) {}
+    }
+
+    el('autoToggle').addEventListener('change', async function () {
+      var val = el('autoToggle').checked;
+      el('toggleMsg').textContent = 'Mentés...';
+      try {
+        var r = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ autoRegister: val })
+        });
+        var d = await r.json();
+        el('toggleMsg').textContent = d.message || 'Mentve.';
+        await loadStatus();
+      } catch (e) {
+        el('toggleMsg').textContent = 'Hiba: ' + e.message;
+      }
+    });
+
+    el('btnTrigger').addEventListener('click', async function () {
+      el('actionMsg').textContent = 'Manuális generálás indítása...';
+      try {
+        var r = await fetch('/trigger');
+        var d = await r.json();
+        el('actionMsg').textContent = d.message || JSON.stringify(d);
+        setTimeout(loadLogs, 1000);
+      } catch (e) {
+        el('actionMsg').textContent = 'Hiba: ' + e.message;
+      }
+    });
+
+    el('btnUpdateSolver').addEventListener('click', async function () {
+      var btn = el('btnUpdateSolver');
+      btn.disabled = true;
+      el('actionMsg').textContent = 'cfsolve-python frissítése folyamatban (ez eltarthat 15-30 mp-ig)...';
+      try {
+        var r = await fetch('/api/update-solver', { method: 'POST' });
+        var d = await r.json();
+        el('actionMsg').textContent = (d.ok ? '[OK] ' : '[HIBA] ') + (d.output || d.message || '');
+      } catch (e) {
+        el('actionMsg').textContent = 'Hiba: ' + e.message;
+      } finally {
+        btn.disabled = false;
+        loadLogs();
+      }
+    });
+
+    el('btnSaveManual').addEventListener('click', async function () {
+      el('manualMsg').textContent = 'Mentés...';
+      try {
+        var r = await fetch('/api/manual-creds', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            portalUrl: el('mPortal').value.trim(),
+            username: el('mUser').value.trim(),
+            password: el('mPass').value.trim(),
+            server: el('mServer').value.trim()
+          })
+        });
+        var d = await r.json();
+        el('manualMsg').textContent = d.ok ? ('[OK] Mentve és aktiválva: ' + d.username) : ('[HIBA] ' + (d.error || 'Ismeretlen hiba'));
+        await loadStatus();
+        await loadLogs();
+      } catch (e) {
+        el('manualMsg').textContent = 'Hiba: ' + e.message;
+      }
+    });
+
+    el('btnRefresh').addEventListener('click', function () { loadStatus(); loadLogs(); });
+    loadStatus();
+    loadLogs();
+    setInterval(loadLogs, 5000);
+  </script>
+</body>
+</html>`;
+}
+
 app.get('/', (req, res) => {
+  if ((req.headers.accept || '').includes('text/html') && req.query.format !== 'json') {
+    return res.type('html').send(renderControlPanelHtml());
+  }
   res.json(getStatusData());
+});
+
+app.get(['/panel', '/update'], (req, res) => {
+  res.type('html').send(renderControlPanelHtml());
 });
 
 app.get('/status', (req, res) => {
   res.json(getStatusData());
 });
 
+app.get('/api/settings', (req, res) => {
+  res.json({ autoRegister: settings.autoRegister, status: getStatusData() });
+});
+
+app.post('/api/settings', (req, res) => {
+  const enabled = Boolean(req.body && req.body.autoRegister);
+  settings.autoRegister = enabled;
+  saveSettings();
+
+  if (enabled) {
+    console.log('[+] Automatikus 22 órás fiók-frissítés BEKAPCSOLVA a vezérlőpulton.');
+    const regMs = activeCreds.registeredAt ? new Date(activeCreds.registeredAt).getTime() : 0;
+    const cycleTargetMs = regMs + (REGISTER_INTERVAL_HOURS * 3600 * 1000);
+    const msUntilNext = cycleTargetMs - Date.now();
+    if (activeCreds.username && activeCreds.password && msUntilNext > 60000) {
+      scheduleNextCycle(msUntilNext);
+    } else {
+      scheduleNextCycle(3000);
+    }
+    return res.json({ ok: true, autoRegister: true, message: 'Automatikus frissítés BEKAPCSOLVA.' });
+  } else {
+    if (registrationTimer) {
+      clearTimeout(registrationTimer);
+      registrationTimer = null;
+    }
+    nextRegistrationTime = null;
+    console.log('[*] Automatikus 22 órás fiók-frissítés KIKAPCSOLVA a vezérlőpulton.');
+    return res.json({ ok: true, autoRegister: false, message: 'Automatikus frissítés KIKAPCSOLVA.' });
+  }
+});
+
+app.post('/api/manual-creds', (req, res) => {
+  try {
+    let { portalUrl, username, password, server } = req.body || {};
+    let servers = [];
+
+    if (portalUrl) {
+      const parsed = new URL(portalUrl);
+      if (!username) username = parsed.searchParams.get('username') || '';
+      if (!password) password = parsed.searchParams.get('password') || '';
+      servers.push(`${parsed.protocol}//${parsed.host}`);
+    }
+    if (server) {
+      const cleanServer = server.replace(/\/$/, '').trim();
+      if (cleanServer && !servers.includes(cleanServer)) servers.unshift(cleanServer);
+    }
+    if (servers.length === 0) {
+      servers = ['http://cf.iptvload.link', 'http://pro.loadshow.link'];
+    }
+
+    if (!username || !password) {
+      return res.status(400).json({ ok: false, error: 'Adj meg érvényes Portal URL-t vagy felhasználónevet és jelszót!' });
+    }
+
+    activeCreds = {
+      username: String(username).trim(),
+      password: String(password).trim(),
+      servers,
+      portalUrl: portalUrl || `${servers[0]}/get.php?username=${username}&password=${password}&type=m3u_plus&output=ts`,
+      registeredAt: new Date().toISOString()
+    };
+
+    try {
+      fs.writeFileSync(CREDS_FILE, JSON.stringify(activeCreds, null, 2));
+    } catch (e) {
+      console.log(`[-] error saving manual creds to disk: ${e.message}`);
+    }
+
+    m3uCache = { data: null, generatedAt: 0, server: null, user: null };
+    refreshEpgCache(true);
+
+    console.log(`[+] MANUÁLIS IPTV FIÓK MENTVE ÉS AKTIVÁLVA: ${activeCreds.username} (${servers.join(', ')})`);
+    res.json({ ok: true, username: activeCreds.username, servers });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/update-solver', (req, res) => {
+  console.log('[*] Manuális cfsolve-python frissítés indítása (pip3 install --upgrade)...');
+  execFile('pip3', ['install', '--upgrade', '--no-cache-dir', '--break-system-packages', 'cfsolve-python'], { timeout: 120000 }, (error, stdout, stderr) => {
+    const output = [stdout, stderr].filter(Boolean).join('\n').trim();
+    if (error) {
+      console.log(`[-] cfsolve-python frissítési hiba: ${error.message}`);
+      return res.json({ ok: false, output: output || error.message });
+    }
+    console.log(`[+] cfsolve-python frissítés kész.`);
+    res.json({ ok: true, output: output || 'Sikeresen frissítve.' });
+  });
+});
+
 app.get('/trigger', async (req, res) => {
   if (isRegistering) {
     return res.json({ status: 'already_running', message: 'A regisztrációs folyamat már fut a háttérben. Kövesd a /logs végponton.' });
   }
-  res.json({ status: 'started', message: 'Regisztráció manuálisan elindítva. Kövesd a /logs végponton.' });
+  res.json({ status: 'started', message: 'Manuális regisztráció elindítva. Kövesd a /logs végponton.' });
   (async () => {
     try {
       const success = await runRegistration();
-      const nextDelay = success ? (REGISTER_INTERVAL_HOURS * 3600 * 1000) : (10 * 60 * 1000);
-      scheduleNextCycle(nextDelay);
+      if (settings.autoRegister) {
+        const nextDelay = success ? (REGISTER_INTERVAL_HOURS * 3600 * 1000) : (10 * 60 * 1000);
+        scheduleNextCycle(nextDelay);
+      }
     } catch (e) {
       console.error(`[-] hiba a manuális trigger lefutásában: ${e.message}`);
-      scheduleNextCycle(10 * 60 * 1000);
+      if (settings.autoRegister) {
+        scheduleNextCycle(10 * 60 * 1000);
+      }
     }
   })();
 });
@@ -1430,7 +1763,15 @@ function getRemainingTrialHours() {
 let registrationTimer = null;
 
 function scheduleNextCycle(delayMs) {
-  if (registrationTimer) clearTimeout(registrationTimer);
+  if (registrationTimer) {
+    clearTimeout(registrationTimer);
+    registrationTimer = null;
+  }
+  if (!settings.autoRegister) {
+    nextRegistrationTime = null;
+    console.log(`[*] Automatikus generálási ciklus KIKAPCSOLVA.`);
+    return;
+  }
   nextRegistrationTime = new Date(Date.now() + delayMs);
   const remaining = getRemainingTrialHours();
 
@@ -1445,6 +1786,7 @@ function scheduleNextCycle(delayMs) {
   console.log(`[+] ═══════════════════════════════════════════════════════════════\n`);
 
   registrationTimer = setTimeout(async () => {
+    if (!settings.autoRegister) return;
     console.log(`\n[*] Eljött az új generálás ideje (${REGISTER_INTERVAL_HOURS} órás ciklus)...`);
     let success = false;
     try {
@@ -1452,8 +1794,10 @@ function scheduleNextCycle(delayMs) {
     } catch (e) {
       console.error(`[-] generálási hiba a ciklusban: ${e.message}`);
     }
-    const nextDelay = success ? (REGISTER_INTERVAL_HOURS * 3600 * 1000) : (10 * 60 * 1000);
-    scheduleNextCycle(nextDelay);
+    if (settings.autoRegister) {
+      const nextDelay = success ? (REGISTER_INTERVAL_HOURS * 3600 * 1000) : (10 * 60 * 1000);
+      scheduleNextCycle(nextDelay);
+    }
   }, delayMs);
 }
 
@@ -1461,6 +1805,11 @@ app.listen(PORT, async () => {
   console.log(`[*] server running on port ${PORT}`);
   refreshEpgCache();
   setInterval(() => { refreshEpgCache(true); }, 3 * 3600000);
+
+  if (!settings.autoRegister) {
+    console.log(`[*] Automatikus frissítés KIKAPCSOLVA (alapértelmezett). Használd a vezérlőpultot (/panel vagy /) a manuális frissítéshez vagy a bekapcsoláshoz.`);
+    return;
+  }
 
   const regMs = activeCreds.registeredAt ? new Date(activeCreds.registeredAt).getTime() : 0;
   const cycleTargetMs = regMs + (REGISTER_INTERVAL_HOURS * 3600 * 1000);

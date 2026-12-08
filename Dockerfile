@@ -10,8 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# curl_cffi és cfsolve-python v0.1.4 telepítése
-RUN pip3 install --no-cache-dir --break-system-packages curl_cffi cfsolve-python==0.1.4
+# curl_cffi és a legfrissebb cfsolve-python telepítése
+RUN pip3 install --no-cache-dir --break-system-packages curl_cffi cfsolve-python
 
 # Node.js függőségek telepítése
 COPY package*.json ./
